@@ -12,3 +12,4 @@ Open-source billing, metering & payment orchestration (Alpha v0.1.0).
 - auth :8086
 - metering :8087
 - notification :8088
+- tax :8090

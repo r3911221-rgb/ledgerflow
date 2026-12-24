@@ -7,7 +7,6 @@ import (
 	"github.com/ledgerflow/billing/internal/domain"
 )
 
-// BillingRepository storage contract
 type BillingRepository interface {
 	CreatePlan(ctx context.Context, p domain.Plan) (domain.Plan, error)
 	ListPlans(ctx context.Context) ([]domain.Plan, error)
@@ -21,26 +20,34 @@ type BillingRepository interface {
 	GetInvoiceWithAccount(ctx context.Context, invoiceID string) (domain.Invoice, string, error)
 }
 
-// LedgerClient port to Ledger service
 type LedgerClient interface {
 	PostTransaction(ctx context.Context, reference, description string, entries []domain.PostingEntry) error
 }
 
-// BillingUsecase contains business logic
+// EventSink receives billing lifecycle events
+type EventSink interface {
+	OnInvoiceIssued(ctx context.Context, invoiceID string, amount int64, currency string)
+}
+
 type BillingUsecase struct {
 	repo             BillingRepository
 	ledger           LedgerClient
 	revenueAccountID string
 	cashAccountID    string
+	events           EventSink
 }
 
-func NewBillingUsecase(repo BillingRepository, ledger LedgerClient, revenueAccountID, cashAccountID string) *BillingUsecase {
-	return &BillingUsecase{
+func NewBillingUsecase(repo BillingRepository, ledger LedgerClient, revenueAccountID, cashAccountID string, sinks ...EventSink) *BillingUsecase {
+	uc := &BillingUsecase{
 		repo:             repo,
 		ledger:           ledger,
 		revenueAccountID: revenueAccountID,
 		cashAccountID:    cashAccountID,
 	}
+	if len(sinks) > 0 {
+		uc.events = sinks[0]
+	}
+	return uc
 }
 
 func (u *BillingUsecase) CreatePlan(ctx context.Context, name, currency, interval string, amount int64) (domain.Plan, error) {
@@ -72,7 +79,6 @@ func (u *BillingUsecase) ListInvoices(ctx context.Context) ([]domain.Invoice, er
 	return u.repo.ListInvoices(ctx)
 }
 
-// GenerateInvoice creates invoice idempotently and posts double-entry to Ledger
 func (u *BillingUsecase) GenerateInvoice(ctx context.Context, subID string) (domain.Invoice, error) {
 	if subID == "" {
 		return domain.Invoice{}, errors.New("subscription_id required")
@@ -81,7 +87,6 @@ func (u *BillingUsecase) GenerateInvoice(ctx context.Context, subID string) (dom
 		return domain.Invoice{}, errors.New("REVENUE_ACCOUNT_ID not configured")
 	}
 
-	// Idempotency: block duplicate active invoice for same subscription
 	hasActive, err := u.repo.HasActiveInvoiceForSubscription(ctx, subID)
 	if err != nil {
 		return domain.Invoice{}, err
@@ -117,10 +122,12 @@ func (u *BillingUsecase) GenerateInvoice(ctx context.Context, subID string) (dom
 		return domain.Invoice{}, err
 	}
 	inv.Status = "issued"
+	if u.events != nil {
+		u.events.OnInvoiceIssued(ctx, inv.ID, inv.Amount, inv.Currency)
+	}
 	return inv, nil
 }
 
-// PayInvoice settles an issued invoice by posting cash entry to Ledger
 func (u *BillingUsecase) PayInvoice(ctx context.Context, invoiceID string) (domain.Invoice, error) {
 	if invoiceID == "" {
 		return domain.Invoice{}, errors.New("invoice_id required")
@@ -137,7 +144,6 @@ func (u *BillingUsecase) PayInvoice(ctx context.Context, invoiceID string) (doma
 		return domain.Invoice{}, domain.ErrInvoiceAlreadyPaid
 	}
 
-	// Settlement entry: DEBIT Cash / CREDIT User Wallet
 	entries := []domain.PostingEntry{
 		{AccountID: u.cashAccountID, Direction: "debit", Amount: inv.Amount},
 		{AccountID: accountID, Direction: "credit", Amount: inv.Amount},

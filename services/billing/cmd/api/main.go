@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	httpadapter "github.com/ledgerflow/billing/internal/adapter/http"
 	ledgeradapter "github.com/ledgerflow/billing/internal/adapter/ledger"
+	"github.com/ledgerflow/billing/internal/adapter/events"
 	"github.com/ledgerflow/billing/internal/adapter/postgres"
 	"github.com/ledgerflow/billing/internal/usecase"
 )
@@ -28,6 +29,10 @@ func main() {
 	}
 	revenueAccountID := os.Getenv("REVENUE_ACCOUNT_ID")
 	cashAccountID := os.Getenv("CASH_ACCOUNT_ID")
+	webhookURL := os.Getenv("WEBHOOK_URL")
+	if webhookURL == "" { webhookURL = "http://localhost:8083" }
+	notifURL := os.Getenv("NOTIFICATION_URL")
+	if notifURL == "" { notifURL = "http://localhost:8088" }
 
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dbURL)
@@ -42,7 +47,8 @@ func main() {
 
 	repo := postgres.NewBillingRepo(pool)
 	ledgerClient := ledgeradapter.NewClient(ledgerURL)
-	uc := usecase.NewBillingUsecase(repo, ledgerClient, revenueAccountID, cashAccountID)
+	eventsClient := events.NewClient(webhookURL, notifURL)
+	uc := usecase.NewBillingUsecase(repo, ledgerClient, revenueAccountID, cashAccountID, eventsClient)
 	handler := httpadapter.NewHandler(uc, pool)
 
 	log.Printf("Billing API running on :%s (ledger=%s)", port, ledgerURL)

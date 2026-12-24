@@ -18,6 +18,7 @@ pkill -9 -f dunning-api || true
 pkill -9 -f auth-api || true
 pkill -9 -f metering-api || true
 pkill -9 -f notification-api || true
+pkill -9 -f tax-api || true
 pkill -9 -f fraud_api.py || true
 sleep 0.5
 
@@ -30,6 +31,7 @@ nohup ~/ledgerflow/services/dunning/dunning-api > ~/dunning.log 2>&1 &
 nohup ~/ledgerflow/services/auth/auth-api > ~/auth.log 2>&1 &
 nohup ~/ledgerflow/services/metering/metering-api > ~/metering.log 2>&1 &
 nohup ~/ledgerflow/services/notification/notification-api > ~/notification.log 2>&1 &
+nohup ~/ledgerflow/services/tax/tax-api > ~/tax.log 2>&1 &
 nohup python3 ~/ledgerflow/services/fraud/fraud_api.py > ~/fraud.log 2>&1 &
 
 sleep 1

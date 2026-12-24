@@ -35,3 +35,10 @@ services:
       FRAUD_URL: http://fraud:8089
     ports: ["8082:8082"]
     depends_on: [postgres, billing, fraud]
+
+  tax:
+    build: ./services/tax
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/ledgerflow?sslmode=disable
+    ports: ["8090:8090"]
+    depends_on: [postgres]

@@ -10,5 +10,6 @@ use (
 	./services/notification
 	./services/payments
 	./services/reconciliation
+	./services/tax
 	./services/webhook
 )
