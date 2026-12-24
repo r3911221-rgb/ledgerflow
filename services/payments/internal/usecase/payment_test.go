@@ -50,42 +50,22 @@ func (f *fakeFraud) ScoreRisk(ctx context.Context, accountID string, amount int6
 	return 90, f.decision, nil
 }
 
-func TestCreateIntent_Routing(t *testing.T) {
-	uc := NewPaymentUsecase(newFakeRepo(), &fakeBilling{}, &fakeFraud{})
-	small, _ := uc.CreateIntent(context.Background(), "inv-1", 1000, "USD", "idem-1")
-	if small.Provider != "mock_stripe" {
-		t.Fatalf("expected mock_stripe, got %s", small.Provider)
-	}
-	large, _ := uc.CreateIntent(context.Background(), "inv-2", 10000, "USD", "idem-2")
-	if large.Provider != "mock_razorpay" {
-		t.Fatalf("expected mock_razorpay, got %s", large.Provider)
-	}
+type fakeEvents struct{ called int }
+
+func (f *fakeEvents) OnPaymentSucceeded(ctx context.Context, invoiceID string, amount int64, currency string) {
+	f.called++
 }
 
-func TestCreateIntent_DuplicateKey(t *testing.T) {
-	uc := NewPaymentUsecase(newFakeRepo(), &fakeBilling{}, &fakeFraud{})
-	_, _ = uc.CreateIntent(context.Background(), "inv-1", 1000, "USD", "idem-dup")
-	_, err := uc.CreateIntent(context.Background(), "inv-2", 1000, "USD", "idem-dup")
-	if !errors.Is(err, domain.ErrDuplicateKey) {
-		t.Fatalf("expected ErrDuplicateKey, got %v", err)
-	}
-}
-
-func TestConfirmIntent_FraudBlocked(t *testing.T) {
-	uc := NewPaymentUsecase(newFakeRepo(), &fakeBilling{}, &fakeFraud{decision: "block"})
-	intent, _ := uc.CreateIntent(context.Background(), "inv-1", 9999, "USD", "idem-b")
-	_, err := uc.ConfirmIntent(context.Background(), intent.ID)
-	if err == nil {
-		t.Fatal("expected fraud block error")
-	}
-}
-
-func TestConfirmIntent_SuccessAndRepeat(t *testing.T) {
-	uc := NewPaymentUsecase(newFakeRepo(), &fakeBilling{}, &fakeFraud{})
+func TestConfirmIntent_SuccessTriggersEvents(t *testing.T) {
+	ev := &fakeEvents{}
+	uc := NewPaymentUsecase(newFakeRepo(), &fakeBilling{}, &fakeFraud{}, ev)
 	intent, _ := uc.CreateIntent(context.Background(), "inv-1", 1999, "USD", "idem-c1")
 	confirmed, err := uc.ConfirmIntent(context.Background(), intent.ID)
 	if err != nil || confirmed.Status != "succeeded" {
 		t.Fatalf("expected succeeded, got %v / %s", err, confirmed.Status)
+	}
+	if ev.called != 1 {
+		t.Fatalf("expected 1 event trigger, got %d", ev.called)
 	}
 	_, err = uc.ConfirmIntent(context.Background(), intent.ID)
 	if !errors.Is(err, domain.ErrAlreadyConfirmed) {

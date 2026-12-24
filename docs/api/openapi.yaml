@@ -1,0 +1,11 @@
+openapi: 3.0.3
+info:
+  title: LedgerFlow API
+  version: 0.3.0
+paths:
+  /health:
+    get:
+      summary: Service health check
+      responses:
+        "200":
+          description: OK

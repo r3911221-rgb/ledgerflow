@@ -10,7 +10,9 @@ import (
 	"github.com/ledgerflow/payments/internal/adapter/billing"
 	fraudadapter "github.com/ledgerflow/payments/internal/adapter/fraud"
 	httpadapter "github.com/ledgerflow/payments/internal/adapter/http"
+	"github.com/ledgerflow/payments/internal/adapter/notifier"
 	"github.com/ledgerflow/payments/internal/adapter/postgres"
+	"github.com/ledgerflow/payments/internal/adapter/webhook"
 	"github.com/ledgerflow/payments/internal/usecase"
 )
 
@@ -22,6 +24,24 @@ func (f fraudWrapper) ScoreRisk(ctx context.Context, accountID string, amount in
 		return 0, "", err
 	}
 	return res.Score, res.Decision, nil
+}
+
+type compositeEvents struct {
+	wh *webhook.Client
+	nt *notifier.Client
+}
+
+func (e compositeEvents) OnPaymentSucceeded(ctx context.Context, invoiceID string, amount int64, currency string) {
+	if e.wh != nil {
+		if err := e.wh.EmitPaymentSucceeded(ctx, invoiceID, amount, currency); err != nil {
+			log.Printf("webhook emit failed: %v", err)
+		}
+	}
+	if e.nt != nil {
+		if err := e.nt.SendPaymentReceipt(ctx, invoiceID, amount, currency); err != nil {
+			log.Printf("notification send failed: %v", err)
+		}
+	}
 }
 
 func main() {
@@ -41,6 +61,14 @@ func main() {
 	if fraudURL == "" {
 		fraudURL = "http://localhost:8089"
 	}
+	webhookURL := os.Getenv("WEBHOOK_URL")
+	if webhookURL == "" {
+		webhookURL = "http://localhost:8083"
+	}
+	notifURL := os.Getenv("NOTIFICATION_URL")
+	if notifURL == "" {
+		notifURL = "http://localhost:8088"
+	}
 
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dbURL)
@@ -55,9 +83,15 @@ func main() {
 	repo := postgres.NewPaymentRepo(pool)
 	billingClient := billing.NewClient(billingURL)
 	fraudClient := fraudWrapper{c: fraudadapter.NewClient(fraudURL)}
-	uc := usecase.NewPaymentUsecase(repo, billingClient, fraudClient)
+	events := compositeEvents{
+		wh: webhook.NewClient(webhookURL),
+		nt: notifier.NewClient(notifURL),
+	}
+
+	uc := usecase.NewPaymentUsecase(repo, billingClient, fraudClient, events)
 	handler := httpadapter.NewHandler(uc, pool)
 
-	log.Printf("Payments API running on :%s (billing=%s fraud=%s)", port, billingURL, fraudURL)
+	log.Printf("Payments API running on :%s (billing=%s fraud=%s webhook=%s notif=%s)",
+		port, billingURL, fraudURL, webhookURL, notifURL)
 	log.Fatal(http.ListenAndServe(":"+port, handler.Routes()))
 }

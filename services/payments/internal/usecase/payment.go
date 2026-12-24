@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"errors"
+	"log"
 
 	"github.com/ledgerflow/payments/internal/domain"
 )
@@ -22,14 +23,20 @@ type FraudClient interface {
 	ScoreRisk(ctx context.Context, accountID string, amount int64) (score int, decision string, err error)
 }
 
+// EventSink receives post-payment side effects (webhook/notification)
+type EventSink interface {
+	OnPaymentSucceeded(ctx context.Context, invoiceID string, amount int64, currency string)
+}
+
 type PaymentUsecase struct {
 	repo    PaymentRepository
 	billing BillingClient
 	fraud   FraudClient
+	events  EventSink
 }
 
-func NewPaymentUsecase(repo PaymentRepository, billing BillingClient, fraud FraudClient) *PaymentUsecase {
-	return &PaymentUsecase{repo: repo, billing: billing, fraud: fraud}
+func NewPaymentUsecase(repo PaymentRepository, billing BillingClient, fraud FraudClient, events EventSink) *PaymentUsecase {
+	return &PaymentUsecase{repo: repo, billing: billing, fraud: fraud, events: events}
 }
 
 func routeProvider(amount int64) string {
@@ -72,7 +79,6 @@ func (u *PaymentUsecase) ConfirmIntent(ctx context.Context, id string) (domain.P
 		return domain.PaymentIntent{}, domain.ErrAlreadyConfirmed
 	}
 
-	// Fraud check before settlement
 	if u.fraud != nil {
 		_, decision, err := u.fraud.ScoreRisk(ctx, intent.InvoiceID, intent.Amount)
 		if err != nil {
@@ -94,5 +100,10 @@ func (u *PaymentUsecase) ConfirmIntent(ctx context.Context, id string) (domain.P
 		return domain.PaymentIntent{}, err
 	}
 	intent.Status = "succeeded"
+
+	if u.events != nil {
+		u.events.OnPaymentSucceeded(ctx, intent.InvoiceID, intent.Amount, intent.Currency)
+	}
+	_ = log.Default()
 	return intent, nil
 }

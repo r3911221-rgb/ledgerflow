@@ -1,0 +1,12 @@
+syntax = "proto3";
+package payment.v1;
+
+message PaymentIntent {
+  string id = 1;
+  string invoice_id = 2;
+  int64 amount = 3;
+  string currency = 4;
+  string provider = 5;
+  string status = 6;
+  string idempotency_key = 7;
+}
