@@ -7,7 +7,6 @@ import (
 	"github.com/ledgerflow/payments/internal/domain"
 )
 
-// PaymentRepository storage contract
 type PaymentRepository interface {
 	CreateIntent(ctx context.Context, p domain.PaymentIntent) (domain.PaymentIntent, error)
 	GetIntent(ctx context.Context, id string) (domain.PaymentIntent, error)
@@ -15,22 +14,24 @@ type PaymentRepository interface {
 	UpdateStatus(ctx context.Context, id, status string) error
 }
 
-// BillingClient port to Billing service
 type BillingClient interface {
 	PayInvoice(ctx context.Context, invoiceID string) error
 }
 
-// PaymentUsecase contains payment orchestration logic
+type FraudClient interface {
+	ScoreRisk(ctx context.Context, accountID string, amount int64) (score int, decision string, err error)
+}
+
 type PaymentUsecase struct {
 	repo    PaymentRepository
 	billing BillingClient
+	fraud   FraudClient
 }
 
-func NewPaymentUsecase(repo PaymentRepository, billing BillingClient) *PaymentUsecase {
-	return &PaymentUsecase{repo: repo, billing: billing}
+func NewPaymentUsecase(repo PaymentRepository, billing BillingClient, fraud FraudClient) *PaymentUsecase {
+	return &PaymentUsecase{repo: repo, billing: billing, fraud: fraud}
 }
 
-// routeProvider simulates smart PSP routing
 func routeProvider(amount int64) string {
 	if amount <= 5000 {
 		return "mock_stripe"
@@ -59,7 +60,6 @@ func (u *PaymentUsecase) ListIntents(ctx context.Context) ([]domain.PaymentInten
 	return u.repo.ListIntents(ctx)
 }
 
-// ConfirmIntent settles the payment via Billing service
 func (u *PaymentUsecase) ConfirmIntent(ctx context.Context, id string) (domain.PaymentIntent, error) {
 	if id == "" {
 		return domain.PaymentIntent{}, errors.New("payment id required")
@@ -70,6 +70,19 @@ func (u *PaymentUsecase) ConfirmIntent(ctx context.Context, id string) (domain.P
 	}
 	if intent.Status != "pending" {
 		return domain.PaymentIntent{}, domain.ErrAlreadyConfirmed
+	}
+
+	// Fraud check before settlement
+	if u.fraud != nil {
+		_, decision, err := u.fraud.ScoreRisk(ctx, intent.InvoiceID, intent.Amount)
+		if err != nil {
+			_ = u.repo.UpdateStatus(ctx, id, "failed")
+			return domain.PaymentIntent{}, err
+		}
+		if decision == "block" {
+			_ = u.repo.UpdateStatus(ctx, id, "failed")
+			return domain.PaymentIntent{}, errors.New("payment blocked by fraud risk")
+		}
 	}
 
 	if err := u.billing.PayInvoice(ctx, intent.InvoiceID); err != nil {

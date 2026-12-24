@@ -8,17 +8,13 @@ import (
 	"github.com/ledgerflow/payments/internal/domain"
 )
 
-type fakePaymentRepo struct {
-	intents map[string]domain.PaymentIntent
-}
+type fakeRepo struct{ intents map[string]domain.PaymentIntent }
 
-func newFakeRepo() *fakePaymentRepo {
-	return &fakePaymentRepo{intents: map[string]domain.PaymentIntent{}}
-}
+func newFakeRepo() *fakeRepo { return &fakeRepo{intents: map[string]domain.PaymentIntent{}} }
 
-func (f *fakePaymentRepo) CreateIntent(ctx context.Context, p domain.PaymentIntent) (domain.PaymentIntent, error) {
-	for _, existing := range f.intents {
-		if existing.IdempotencyKey == p.IdempotencyKey {
+func (f *fakeRepo) CreateIntent(ctx context.Context, p domain.PaymentIntent) (domain.PaymentIntent, error) {
+	for _, x := range f.intents {
+		if x.IdempotencyKey == p.IdempotencyKey {
 			return domain.PaymentIntent{}, domain.ErrDuplicateKey
 		}
 	}
@@ -26,35 +22,36 @@ func (f *fakePaymentRepo) CreateIntent(ctx context.Context, p domain.PaymentInte
 	f.intents[p.ID] = p
 	return p, nil
 }
-func (f *fakePaymentRepo) GetIntent(ctx context.Context, id string) (domain.PaymentIntent, error) {
+func (f *fakeRepo) GetIntent(ctx context.Context, id string) (domain.PaymentIntent, error) {
 	p, ok := f.intents[id]
 	if !ok {
-		return domain.PaymentIntent{}, domain.ErrNotFound
+		return p, domain.ErrNotFound
 	}
 	return p, nil
 }
-func (f *fakePaymentRepo) ListIntents(ctx context.Context) ([]domain.PaymentIntent, error) {
-	out := []domain.PaymentIntent{}
-	for _, p := range f.intents {
-		out = append(out, p)
-	}
-	return out, nil
-}
-func (f *fakePaymentRepo) UpdateStatus(ctx context.Context, id, status string) error {
+func (f *fakeRepo) ListIntents(ctx context.Context) ([]domain.PaymentIntent, error) { return nil, nil }
+func (f *fakeRepo) UpdateStatus(ctx context.Context, id, status string) error {
 	p := f.intents[id]
 	p.Status = status
 	f.intents[id] = p
 	return nil
 }
 
-type fakeBillingClient struct {
-	err error
+type fakeBilling struct{ err error }
+
+func (f *fakeBilling) PayInvoice(ctx context.Context, invoiceID string) error { return f.err }
+
+type fakeFraud struct{ decision string }
+
+func (f *fakeFraud) ScoreRisk(ctx context.Context, accountID string, amount int64) (int, string, error) {
+	if f.decision == "" {
+		return 10, "allow", nil
+	}
+	return 90, f.decision, nil
 }
 
-func (f *fakeBillingClient) PayInvoice(ctx context.Context, invoiceID string) error { return f.err }
-
 func TestCreateIntent_Routing(t *testing.T) {
-	uc := NewPaymentUsecase(newFakeRepo(), &fakeBillingClient{})
+	uc := NewPaymentUsecase(newFakeRepo(), &fakeBilling{}, &fakeFraud{})
 	small, _ := uc.CreateIntent(context.Background(), "inv-1", 1000, "USD", "idem-1")
 	if small.Provider != "mock_stripe" {
 		t.Fatalf("expected mock_stripe, got %s", small.Provider)
@@ -66,8 +63,7 @@ func TestCreateIntent_Routing(t *testing.T) {
 }
 
 func TestCreateIntent_DuplicateKey(t *testing.T) {
-	repo := newFakeRepo()
-	uc := NewPaymentUsecase(repo, &fakeBillingClient{})
+	uc := NewPaymentUsecase(newFakeRepo(), &fakeBilling{}, &fakeFraud{})
 	_, _ = uc.CreateIntent(context.Background(), "inv-1", 1000, "USD", "idem-dup")
 	_, err := uc.CreateIntent(context.Background(), "inv-2", 1000, "USD", "idem-dup")
 	if !errors.Is(err, domain.ErrDuplicateKey) {
@@ -75,16 +71,22 @@ func TestCreateIntent_DuplicateKey(t *testing.T) {
 	}
 }
 
-func TestConfirmIntent_SuccessAndRepeat(t *testing.T) {
-	repo := newFakeRepo()
-	uc := NewPaymentUsecase(repo, &fakeBillingClient{})
-	intent, _ := uc.CreateIntent(context.Background(), "inv-1", 1999, "USD", "idem-c1")
+func TestConfirmIntent_FraudBlocked(t *testing.T) {
+	uc := NewPaymentUsecase(newFakeRepo(), &fakeBilling{}, &fakeFraud{decision: "block"})
+	intent, _ := uc.CreateIntent(context.Background(), "inv-1", 9999, "USD", "idem-b")
+	_, err := uc.ConfirmIntent(context.Background(), intent.ID)
+	if err == nil {
+		t.Fatal("expected fraud block error")
+	}
+}
 
+func TestConfirmIntent_SuccessAndRepeat(t *testing.T) {
+	uc := NewPaymentUsecase(newFakeRepo(), &fakeBilling{}, &fakeFraud{})
+	intent, _ := uc.CreateIntent(context.Background(), "inv-1", 1999, "USD", "idem-c1")
 	confirmed, err := uc.ConfirmIntent(context.Background(), intent.ID)
 	if err != nil || confirmed.Status != "succeeded" {
 		t.Fatalf("expected succeeded, got %v / %s", err, confirmed.Status)
 	}
-
 	_, err = uc.ConfirmIntent(context.Background(), intent.ID)
 	if !errors.Is(err, domain.ErrAlreadyConfirmed) {
 		t.Fatalf("expected ErrAlreadyConfirmed, got %v", err)
