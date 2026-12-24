@@ -1,0 +1,92 @@
+package usecase
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/ledgerflow/payments/internal/domain"
+)
+
+type fakePaymentRepo struct {
+	intents map[string]domain.PaymentIntent
+}
+
+func newFakeRepo() *fakePaymentRepo {
+	return &fakePaymentRepo{intents: map[string]domain.PaymentIntent{}}
+}
+
+func (f *fakePaymentRepo) CreateIntent(ctx context.Context, p domain.PaymentIntent) (domain.PaymentIntent, error) {
+	for _, existing := range f.intents {
+		if existing.IdempotencyKey == p.IdempotencyKey {
+			return domain.PaymentIntent{}, domain.ErrDuplicateKey
+		}
+	}
+	p.ID = "pay-1"
+	f.intents[p.ID] = p
+	return p, nil
+}
+func (f *fakePaymentRepo) GetIntent(ctx context.Context, id string) (domain.PaymentIntent, error) {
+	p, ok := f.intents[id]
+	if !ok {
+		return domain.PaymentIntent{}, domain.ErrNotFound
+	}
+	return p, nil
+}
+func (f *fakePaymentRepo) ListIntents(ctx context.Context) ([]domain.PaymentIntent, error) {
+	out := []domain.PaymentIntent{}
+	for _, p := range f.intents {
+		out = append(out, p)
+	}
+	return out, nil
+}
+func (f *fakePaymentRepo) UpdateStatus(ctx context.Context, id, status string) error {
+	p := f.intents[id]
+	p.Status = status
+	f.intents[id] = p
+	return nil
+}
+
+type fakeBillingClient struct {
+	err error
+}
+
+func (f *fakeBillingClient) PayInvoice(ctx context.Context, invoiceID string) error { return f.err }
+
+func TestCreateIntent_Routing(t *testing.T) {
+	uc := NewPaymentUsecase(newFakeRepo(), &fakeBillingClient{})
+	small, _ := uc.CreateIntent(context.Background(), "inv-1", 1000, "USD", "idem-1")
+	if small.Provider != "mock_stripe" {
+		t.Fatalf("expected mock_stripe, got %s", small.Provider)
+	}
+	large, _ := uc.CreateIntent(context.Background(), "inv-2", 10000, "USD", "idem-2")
+	if large.Provider != "mock_razorpay" {
+		t.Fatalf("expected mock_razorpay, got %s", large.Provider)
+	}
+}
+
+func TestCreateIntent_DuplicateKey(t *testing.T) {
+	repo := newFakeRepo()
+	uc := NewPaymentUsecase(repo, &fakeBillingClient{})
+	_, _ = uc.CreateIntent(context.Background(), "inv-1", 1000, "USD", "idem-dup")
+	_, err := uc.CreateIntent(context.Background(), "inv-2", 1000, "USD", "idem-dup")
+	if !errors.Is(err, domain.ErrDuplicateKey) {
+		t.Fatalf("expected ErrDuplicateKey, got %v", err)
+	}
+}
+
+func TestConfirmIntent_SuccessAndRepeat(t *testing.T) {
+	repo := newFakeRepo()
+	uc := NewPaymentUsecase(repo, &fakeBillingClient{})
+	intent, _ := uc.CreateIntent(context.Background(), "inv-1", 1999, "USD", "idem-c1")
+
+	confirmed, err := uc.ConfirmIntent(context.Background(), intent.ID)
+	if err != nil || confirmed.Status != "succeeded" {
+		t.Fatalf("expected succeeded, got %v / %s", err, confirmed.Status)
+	}
+
+	_, err = uc.ConfirmIntent(context.Background(), intent.ID)
+	if !errors.Is(err, domain.ErrAlreadyConfirmed) {
+		t.Fatalf("expected ErrAlreadyConfirmed, got %v", err)
+	}
+}

@@ -1,0 +1,14 @@
+go 1.26.4
+
+use (
+	./packages/shared-go
+	./services/auth
+	./services/billing
+	./services/dunning
+	./services/ledger
+	./services/metering
+	./services/notification
+	./services/payments
+	./services/reconciliation
+	./services/webhook
+)
