@@ -3,7 +3,6 @@ package usecase
 import (
 	"context"
 	"errors"
-	"log"
 
 	"github.com/ledgerflow/payments/internal/domain"
 )
@@ -104,6 +103,5 @@ func (u *PaymentUsecase) ConfirmIntent(ctx context.Context, id string) (domain.P
 	if u.events != nil {
 		u.events.OnPaymentSucceeded(ctx, intent.InvoiceID, intent.Amount, intent.Currency)
 	}
-	_ = log.Default()
 	return intent, nil
 }

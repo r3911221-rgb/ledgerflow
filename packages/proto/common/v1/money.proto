@@ -3,5 +3,5 @@ package common.v1;
 
 message Money {
   string currency = 1;
-  int64 amount = 2; // minor units
+  int64 amount = 2;
 }
